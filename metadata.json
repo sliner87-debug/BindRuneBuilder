@@ -1,0 +1,6 @@
+{
+  "name": "Bind-Rune Forge",
+  "description": "Precision Elder Futhark bind-rune vector drafting studio and compendium with multi-provider multimodal AI geometric analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
