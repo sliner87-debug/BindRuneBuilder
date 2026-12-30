@@ -2,67 +2,127 @@ name: Build Android APK
 
 on:
   push:
-    branches: [main, master]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Set up Java 21
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install dependencies
-        run: npm install
-
-      - name: Build web bundle
-        run: npx vite build
-
-      - name: Install Capacitor & Android platform
-        run: npm install --no-save @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
-
-      - name: Generate capacitor.config.json
+      - name: Accept Android SDK Licenses & Ensure Debug Keystore
         run: |
-          cat << 'EOF' > capacitor.config.json
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkey -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Prepare Project (Web/Capacitor or Native Android)
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          SAFE_ID=$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')
+          if [ -z "$SAFE_ID" ]; then SAFE_ID="myapp"; fi
+          APP_ID="com.app.${SAFE_ID}"
+
+          WEB_ROOT=$(find . -maxdepth 3 \( -name "package.json" -o -name "index.html" \) -not -path "*/node_modules/*" -not -path "*/android/*" | head -n 1)
+
+          if [ -n "$WEB_ROOT" ]; then
+            cd "$(dirname "$WEB_ROOT")"
+            echo "Web project detected in $(pwd)"
+
+            if [ ! -f "package.json" ]; then
+              npm init -y
+            fi
+
+            npm install --legacy-peer-deps
+
+            if npm run | grep -qE "^  build$"; then
+              npm run build
+            fi
+
+            if [ -d "dist" ] && [ -f "dist/index.html" ]; then
+              WEB_DIR="dist"
+            elif [ -d "build" ] && [ -f "build/index.html" ]; then
+              WEB_DIR="build"
+            elif [ -d "out" ] && [ -f "out/index.html" ]; then
+              WEB_DIR="out"
+            elif [ -d "public" ] && [ -f "public/index.html" ]; then
+              WEB_DIR="public"
+            else
+              WEB_DIR="www"
+              mkdir -p www
+              find . -maxdepth 1 ! -name '.' ! -name 'www' ! -name 'node_modules' ! -name '.git' ! -name '.github' ! -name 'android' -exec cp -r {} www/ \;
+            fi
+
+            npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
+
+            if [ ! -f "capacitor.config.ts" ] && [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.js" ]; then
+              cat <<EOF > capacitor.config.json
           {
-            "appId": "com.bindruneforge.app",
-            "appName": "Bind-Rune Forge",
-            "webDir": "dist",
-            "server": {
-              "androidScheme": "https"
-            }
+            "appId": "$APP_ID",
+            "appName": "$REPO_NAME",
+            "webDir": "$WEB_DIR"
           }
           EOF
+            fi
 
-      - name: Add and sync Android project
+            if [ ! -d "android" ]; then
+              npx cap add android
+            fi
+            npx cap sync android
+          else
+            echo "No web project detected; checking for native Gradle project..."
+          fi
+
+      - name: Build Debug APK
         run: |
-          rm -rf android
-          npx cap add android
-          npx cap sync android
+          GRADLE_FILE=$(find . -maxdepth 4 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -not -path "*/node_modules/*" | head -n 1)
 
-      - name: Compile Debug APK
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          if [ -z "$GRADLE_FILE" ]; then
+            echo "ERROR: No Gradle or web project found in repository."
+            exit 1
+          fi
 
-      - name: Upload APK artifact
+          cd "$(dirname "$GRADLE_FILE")"
+          echo "Building APK in $(pwd)"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: bind-rune-forge-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ github.event.repository.name }}-debug-apk
+          path: "**/build/outputs/apk/**/*.apk"
+          if-no-files-found: error
