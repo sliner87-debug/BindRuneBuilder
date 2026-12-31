@@ -1,4 +1,3 @@
-import { generateWyrdReadingDirect } from '../lib/directGemini';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -6,6 +5,7 @@ import {
   ChevronUp,
   Download,
   FileText,
+  KeyRound,
   Loader2,
   Mic,
   Pause,
@@ -16,9 +16,14 @@ import {
 } from 'lucide-react';
 import { RUNE_MAP } from '../data/elderFuthark';
 import type { BilateralSymmetryReport } from '../lib/geometry';
-import { toGeometryPayload, type GeometryReport } from '../lib/geometry';
+import { type GeometryReport } from '../lib/geometry';
 import type { GematriaReport } from '../lib/gematria';
 import { getSolfeggioToneForRoot } from '../lib/solfeggio';
+import {
+  generateWyrdReadingDirect,
+  getGeminiApiKey,
+  setGeminiApiKey,
+} from '../lib/directGemini';
 import {
   WYRD_PRACTICES,
   WYRD_VOICES,
@@ -118,17 +123,15 @@ export function WyrdReadingPanel({
   strokeCap,
   frame,
   intention,
-  geometry,
   gematria,
-  symmetry,
   analysisSummary,
-  isAiConfigured,
   triggerSeq = 0,
   onMinimize,
   expanded = false,
 }: WyrdReadingPanelProps) {
   const [voice, setVoice] = useState<WyrdVoiceId>('Charon');
   const [practice, setPractice] = useState<WyrdPracticeMode>('galdr');
+  const [apiKey, setApiKey] = useState<string>(() => getGeminiApiKey());
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reading, setReading] = useState<WyrdReadingResponse | null>(null);
@@ -164,8 +167,13 @@ export function WyrdReadingPanel({
         };
       })
       .filter(
-        (x): x is { uid: string; def: NonNullable<(typeof RUNE_MAP)[string]>; isMerkstave: boolean } =>
-          Boolean(x)
+        (
+          x
+        ): x is {
+          uid: string;
+          def: NonNullable<(typeof RUNE_MAP)[string]>;
+          isMerkstave: boolean;
+        } => Boolean(x)
       );
 
     return {
@@ -200,6 +208,11 @@ export function WyrdReadingPanel({
       audioRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate]);
+
+  const handleApiKeyChange = (value: string) => {
+    setApiKey(value);
+    setGeminiApiKey(value);
+  };
 
   const handleGenerateReading = async (
     overrideVoice?: WyrdVoiceId,
@@ -238,35 +251,18 @@ export function WyrdReadingPanel({
       });
 
       const tone = getSolfeggioToneForRoot(gematria.reduction.root || 1);
-      const res = await fetch('/api/wyrd-reading', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          runes: payloadRunes,
-          frame,
-          intention: intention.trim(),
-          voice: chosenVoice,
-          practice: chosenPractice,
-          geometry: toGeometryPayload(geometry),
-          gematria: {
-            rawSum: gematria.rawSum,
-            reducedRoot: gematria.reduction.displayRoot,
-            solfeggioHz: tone.freqHz,
-          },
-          symmetry: {
-            symmetryPct: symmetry.symmetryPct,
-            verdictLabel: symmetry.verdictLabel,
-            leftWeightPct: symmetry.leftWeightPct,
-            rightWeightPct: symmetry.rightWeightPct,
-          },
-          analysisSummary,
-        }),
-      });
-
-      const data = (await res.json()) as WyrdReadingResponse & { error?: string };
-      if (!res.ok) {
-        throw new Error(data.error || `Server returned ${res.status}`);
-      }
+      const data = (await generateWyrdReadingDirect({
+        runes: payloadRunes,
+        intention: intention.trim(),
+        voice: chosenVoice,
+        practice: chosenPractice,
+        gematria: {
+          rawSum: gematria.rawSum,
+          reducedRoot: gematria.reduction.displayRoot,
+          solfeggioHz: tone.freqHz,
+        },
+        analysisSummary,
+      })) as unknown as WyrdReadingResponse;
 
       const nextUrl = base64ToBlobUrl(data.audioBase64, data.mimeType);
       setAudioUrl((prev) => {
@@ -277,7 +273,7 @@ export function WyrdReadingPanel({
       setReadingHash(currentHash);
       setCurrentTime(0);
       setDuration(0);
-      setActiveDetailTab('guide');
+      setActiveDetailTab('script');
 
       window.setTimeout(() => {
         const el = audioRef.current;
@@ -336,6 +332,7 @@ export function WyrdReadingPanel({
   const activePracticeMeta =
     WYRD_PRACTICES.find((p) => p.id === practice) ?? WYRD_PRACTICES[0];
   const localPracticeCue = LOCAL_PRACTICE_CUES[practice];
+  const readingScript = (reading as { script?: string } | null)?.script;
 
   return (
     <section
@@ -426,6 +423,25 @@ export function WyrdReadingPanel({
             </div>
           </div>
 
+          {/* Direct Gemini API Key (saved locally for standalone APK) */}
+          <div className="space-y-1">
+            <label
+              htmlFor="wyrd-gemini-key"
+              className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400"
+            >
+              <KeyRound className="w-3 h-3 text-[#22d3ee]" aria-hidden="true" />
+              <span>Gemini API Key (Free via Google AI Studio · saved on device)</span>
+            </label>
+            <input
+              id="wyrd-gemini-key"
+              type="password"
+              value={apiKey}
+              onChange={(e) => handleApiKeyChange(e.target.value)}
+              placeholder="Paste AIza... key"
+              className="w-full min-h-[38px] px-2.5 text-xs rounded-md bg-[#0b0e14] border border-[#1e293b] text-[#f1f5f9] placeholder:text-slate-500 focus:outline-none focus:border-[#22d3ee]"
+            />
+          </div>
+
           {/* Speaker selector + Generate trigger */}
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <div className="flex-1 min-w-0">
@@ -449,7 +465,7 @@ export function WyrdReadingPanel({
 
             <button
               type="button"
-              disabled={visibleRunes.length === 0 || isLoading || !isAiConfigured}
+              disabled={visibleRunes.length === 0 || isLoading}
               onClick={() => handleGenerateReading()}
               className="min-h-[40px] px-3.5 inline-flex items-center justify-center gap-2 text-xs font-semibold rounded-md bg-[#22d3ee] text-[#0b0e14] hover:bg-cyan-300 disabled:bg-[#1e293b] disabled:text-slate-500 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
@@ -468,11 +484,133 @@ export function WyrdReadingPanel({
             </button>
           </div>
 
-          {!isAiConfigured && (
-            <p className="text-xs text-amber-200 bg-[#f59e0b]/10 border border-[#f59e0b]/35 rounded-md px-3 py-2">
-              Configure <span className="font-mono text-[#f59e0b]">GEMINI_API_KEY</span>{' '}
-              in Settings &gt; Secrets to enable spoken Wyrd-Weaver audio. Instant rune pronunciation guides below remain active.
-            </p>
+          {/* Error banner */}
+          {error && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 p-3 rounded-md bg-rose-500/10 border border-rose-500/40 text-xs text-rose-200"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <p className="leading-relaxed break-words">{error}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleGenerateReading()}
+                disabled={visibleRunes.length === 0 || isLoading}
+                className="min-h-[32px] px-2.5 text-xs font-medium rounded border border-rose-400/50 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25 cursor-pointer shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {/* Stale warning */}
+          {isStale && !isLoading && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#f59e0b]/10 border border-[#f59e0b]/40 text-xs text-amber-200">
+              <span>Runes or practice changed since this recording.</span>
+              <button
+                type="button"
+                onClick={() => handleGenerateReading()}
+                className="px-2.5 py-1 rounded bg-[#f59e0b] text-[#0b0e14] font-semibold cursor-pointer shrink-0"
+              >
+                Refresh
+              </button>
+            </div>
+          )}
+
+          {/* Audio Player + Script */}
+          {audioUrl && reading && (
+            <div className="p-3 rounded-md bg-[#0b0e14] border border-[#1e293b] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleTogglePlay}
+                    className="min-h-[36px] px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded bg-[#22d3ee] text-[#0b0e14] hover:bg-cyan-300 cursor-pointer"
+                  >
+                    {isPlaying ? (
+                      <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>{isPlaying ? 'Pause' : 'Play'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReplay}
+                    aria-label="Replay reading"
+                    className="min-h-[36px] px-2.5 inline-flex items-center justify-center rounded border border-[#1e293b] bg-[#111620] text-slate-300 hover:border-[#22d3ee] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    {formatTime(currentTime)} / {formatTime(duration)}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {([0.9, 1, 1.15] as const).map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      onClick={() => setPlaybackRate(rate)}
+                      className={`px-2 py-1 text-[11px] font-mono rounded border cursor-pointer ${
+                        playbackRate === rate
+                          ? 'border-[#22d3ee] text-[#22d3ee] bg-[#22d3ee]/10'
+                          : 'border-[#1e293b] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {rate}x
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={handleDownloadWav}
+                    className="min-h-[32px] px-2.5 inline-flex items-center gap-1 text-[11px] font-medium rounded border border-[#1e293b] bg-[#111620] text-slate-200 hover:border-[#22d3ee] cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#22d3ee]" aria-hidden="true" />
+                    <span>WAV</span>
+                  </button>
+                </div>
+              </div>
+
+              {readingScript && (
+                <div className="space-y-2 pt-2 border-t border-[#1e293b]">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveDetailTab('script')}
+                      className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded cursor-pointer ${
+                        activeDetailTab === 'script'
+                          ? 'bg-[#1e293b] text-[#f1f5f9]'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <FileText className="w-3 h-3" aria-hidden="true" />
+                      <span>Spoken Script</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveDetailTab('guide')}
+                      className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded cursor-pointer ${
+                        activeDetailTab === 'guide'
+                          ? 'bg-[#1e293b] text-[#f1f5f9]'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Mic className="w-3 h-3" aria-hidden="true" />
+                      <span>Vocal Cues</span>
+                    </button>
+                  </div>
+                  {activeDetailTab === 'script' && (
+                    <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
+                      {readingScript}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           )}
 
           {visibleRunes.length === 0 ? (
@@ -538,275 +676,17 @@ export function WyrdReadingPanel({
                             <span aria-hidden="true" className="mx-1.5 text-slate-600">
                               ·
                             </span>
-                            <span className="text-slate-400 font-normal">{def.protoName}</span>
-                            <span aria-hidden="true" className="mx-1.5 text-slate-600">
-                              ·
+                            <span className="font-mono text-[#22d3ee]">
+                              {def.pronounceSimple}
                             </span>
-                            <span className="font-mono text-[#22d3ee]">{def.pronounceSimple}</span>
                           </span>
                           <span className="font-mono text-[11px] text-slate-400">
                             {def.ipa}
                           </span>
                         </div>
-                        <p className="text-slate-300 leading-relaxed">{def.vocalCue}</p>
-                        <p className="font-mono text-[11px] text-slate-400">
-                          Chant: {def.chantFormula}
-                        </p>
                       </li>
                     ))}
                   </ul>
-                </div>
-              )}
-            </div>
-          )}
-
-          {error && (
-            <div
-              role="alert"
-              className="rounded-md bg-rose-950/35 border border-rose-500/40 p-3 flex items-start justify-between gap-2.5 text-xs text-rose-200"
-            >
-              <div className="flex items-start gap-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <span className="leading-relaxed">{error}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleGenerateReading()}
-                className="min-h-[30px] px-2.5 rounded bg-rose-500/20 border border-rose-400/50 text-rose-100 hover:bg-rose-500/30 shrink-0 cursor-pointer"
-              >
-                Retry
-              </button>
-            </div>
-          )}
-
-          {/* Audio Player + Tailored AI Guide & Spoken Script */}
-          {reading && audioUrl && (
-            <div className="space-y-3 pt-3 border-t border-[#1e293b]">
-              {isStale && (
-                <div className="flex items-center justify-between gap-2 text-[11px] text-[#f59e0b]">
-                  <span>
-                    {isPracticeStale && !isCompositionStale
-                      ? `Switched to ${activePracticeMeta.label} — refresh audio for a tailored ${activePracticeMeta.label} reading.`
-                      : 'Canvas changed since this spoken reading was cast.'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={isLoading || visibleRunes.length === 0}
-                    onClick={() => handleGenerateReading()}
-                    className="font-semibold underline hover:text-amber-300 cursor-pointer shrink-0"
-                  >
-                    Refresh audio
-                  </button>
-                </div>
-              )}
-
-              {/* Speaker Transport Controls */}
-              <div className="p-2.5 sm:p-3 rounded-md bg-[#0e121a] border border-[#1e293b] space-y-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleTogglePlay}
-                    className={`min-h-[36px] px-3 inline-flex items-center gap-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
-                      isPlaying
-                        ? 'bg-[#f59e0b]/15 border-[#f59e0b] text-[#f59e0b]'
-                        : 'bg-[#22d3ee]/15 border-[#22d3ee]/70 text-[#22d3ee] hover:bg-[#22d3ee]/25'
-                    }`}
-                  >
-                    {isPlaying ? (
-                      <Pause className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                    )}
-                    <span>{isPlaying ? 'Pause' : 'Play'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleReplay}
-                    title="Restart reading from beginning"
-                    aria-label="Restart spoken reading"
-                    className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-md bg-[#111620] border border-[#1e293b] text-slate-300 hover:border-[#22d3ee] hover:text-white transition-colors cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-
-                  <div className="flex-1 min-w-[110px] flex items-center gap-2">
-                    <input
-                      type="range"
-                      aria-label="Audio playback progress"
-                      min={0}
-                      max={duration || 1}
-                      step={0.1}
-                      value={Math.min(currentTime, duration || 1)}
-                      onChange={(e) => {
-                        const next = Number(e.target.value);
-                        setCurrentTime(next);
-                        if (audioRef.current) audioRef.current.currentTime = next;
-                      }}
-                      className="draft-slider"
-                    />
-                    <span className="font-mono text-[11px] tabular-nums text-slate-400 whitespace-nowrap shrink-0">
-                      {formatTime(currentTime)} / {formatTime(duration)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span>Speaker:</span>
-                    <span className="text-slate-200 font-medium">{reading.voice}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-slate-300">
-                      {WYRD_PRACTICES.find((p) => p.id === reading.practice)?.label ??
-                        reading.practice}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPlaybackRate((r) =>
-                          r === 1 ? 0.9 : r === 0.9 ? 1.15 : 1
-                        )
-                      }
-                      title="Cycle narration speed"
-                      className="font-mono tabular-nums px-1.5 py-0.5 rounded bg-[#111620] border border-[#1e293b] text-slate-300 hover:border-[#22d3ee] cursor-pointer"
-                    >
-                      {playbackRate}x
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleDownloadWav}
-                    className="inline-flex items-center gap-1 text-slate-300 hover:text-[#22d3ee] transition-colors cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" aria-hidden="true" />
-                    <span>WAV</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Tab Switch: Tailored Vocal & Practice Guide vs Spoken Script */}
-              <div
-                role="tablist"
-                aria-label="Reading details"
-                className="grid grid-cols-2 gap-1 p-1 rounded-md bg-[#0b0e14] border border-[#1e293b]"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeDetailTab === 'guide'}
-                  onClick={() => setActiveDetailTab('guide')}
-                  className={`min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                    activeDetailTab === 'guide'
-                      ? 'bg-[#1a2232] text-[#22d3ee]'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Mic className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Vocal &amp; Practice Guide</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeDetailTab === 'script'}
-                  onClick={() => setActiveDetailTab('script')}
-                  className={`min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                    activeDetailTab === 'script'
-                      ? 'bg-[#1a2232] text-[#22d3ee]'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Spoken Script</span>
-                </button>
-              </div>
-
-              {activeDetailTab === 'guide' && reading.vocalGuide && (
-                <div className="space-y-3 text-xs text-slate-200 leading-relaxed">
-                  {/* Formula & Overall Cadence */}
-                  <div className="space-y-1.5 pb-3 border-b border-[#1e293b]">
-                    <p className="text-[11px] font-medium text-slate-400">
-                      Combined Stave Formula
-                    </p>
-                    <p className="font-mono text-sm text-[#22d3ee] break-words">
-                      {reading.vocalGuide.phoneticChant}
-                    </p>
-                    <p className="font-mono text-[11px] text-slate-400 break-words">
-                      {reading.vocalGuide.ipaSummary}
-                    </p>
-                    <p className="text-slate-300 pt-1">
-                      {reading.vocalGuide.overallCadence}
-                    </p>
-                  </div>
-
-                  {/* Tradition Application */}
-                  <div className="space-y-2 pb-3 border-b border-[#1e293b]">
-                    <h4 className="font-display text-xs sm:text-sm font-semibold text-[#f1f5f9]">
-                      Applying to {reading.vocalGuide.practiceApplication.traditionTitle}
-                    </h4>
-                    <div className="space-y-1.5">
-                      <p>
-                        <span className="text-slate-400 font-medium">Posture &amp; Breath:</span>{' '}
-                        {reading.vocalGuide.practiceApplication.postureAndBreath}
-                      </p>
-                      <p>
-                        <span className="text-slate-400 font-medium">Vocal Technique:</span>{' '}
-                        {reading.vocalGuide.practiceApplication.vocalTechnique}
-                      </p>
-                      <p>
-                        <span className="text-slate-400 font-medium">Ritual Practice:</span>{' '}
-                        {reading.vocalGuide.practiceApplication.ritualStep}
-                      </p>
-                      <p className="text-slate-400">
-                        <span className="font-medium text-slate-300">Historical Context:</span>{' '}
-                        {reading.vocalGuide.practiceApplication.historicalNote}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Rune-by-Rune Vocal Articulation */}
-                  <div className="space-y-1.5">
-                    <h4 className="text-[11px] font-medium text-slate-400">
-                      Rune-by-Rune Articulation
-                    </h4>
-                    <ul className="divide-y divide-[#1e293b]">
-                      {reading.vocalGuide.runePronunciations.map((rp, idx) => (
-                        <li key={`${rp.name}-${idx}`} className="py-2 space-y-0.5">
-                          <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <span className="font-medium text-[#f1f5f9]">
-                              {rp.name}
-                              <span aria-hidden="true" className="mx-1.5 text-slate-600">
-                                ·
-                              </span>
-                              <span className="text-slate-400 font-normal">
-                                {rp.protoName}
-                              </span>
-                              <span aria-hidden="true" className="mx-1.5 text-slate-600">
-                                ·
-                              </span>
-                              <span className="font-mono text-[#22d3ee]">{rp.howToSay}</span>
-                            </span>
-                            <span className="font-mono text-[11px] text-slate-400">
-                              {rp.ipa}
-                            </span>
-                          </div>
-                          <p className="text-slate-300">{rp.vocalTip}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              )}
-
-              {activeDetailTab === 'script' && (
-                <div className="p-3.5 rounded-md bg-[#0b0e14] border border-[#1e293b] space-y-2.5 text-xs sm:text-[13px] text-slate-200 leading-relaxed">
-                  {reading.script
-                    .split(/\n+/)
-                    .filter((p) => p.trim().length > 0)
-                    .map((para, idx) => (
-                      <p key={idx}>{para.trim()}</p>
-                    ))}
                 </div>
               )}
             </div>
